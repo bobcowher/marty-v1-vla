@@ -12,4 +12,4 @@ from agent import Agent
 agent = Agent(grad_accum_steps=2)
 
 # EPOCHS overrides the length, e.g. EPOCHS=300 for a Beekeeper smoke run.
-agent.train(epochs=int(os.environ.get("EPOCHS", 10000)), batch_size=64)
+agent.train(epochs=int(os.environ.get("EPOCHS", 2000)), batch_size=64)
