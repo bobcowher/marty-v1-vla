@@ -7,9 +7,10 @@ import torch.nn as nn
 from torchinfo import summary
 
 
-# Per-joint min/max over the dataset; fingers (last two) span only 0-0.049 m, so each joint is binned to its own range.
-JOINT_MIN = torch.tensor([-2.9014, -1.7744, -2.3526, -3.0786, -0.7136, -0.0261, -0.0030, -0.0026, -0.0027])
-JOINT_MAX = torch.tensor([ 2.2670, -0.9490,  2.5636, -0.3810,  1.5339,  2.1493,  2.5794,  0.0489,  0.0428])
+# Marty's soft limits in degrees (marty-v1 core/robot.py JOINT_RANGES), then the gripper's 0 (open) to 1 (closed).
+# Each joint is binned to its own range. Narrow these to the data's spread once there are demos.
+JOINT_MIN = torch.tensor([-90.0, -52.3,  -5.8, -90.0, -90.0, 0.0])
+JOINT_MAX = torch.tensor([ 90.0, 102.7, 137.4,  90.0,  90.0, 1.0])
 # Saved with every checkpoint; one trained with done on the joint-text pass would load silently and misbehave.
 DONE_INPUT = "image_and_prompt"
 
@@ -108,7 +109,10 @@ class VisionLanguageModel:
 
 
     def _add_joint_state(self, prompts, joint_pos):
-        """Append joint positions as 0-99 integer bins: ~25 tokens, equal resolution per joint."""
+        """Append joint positions as 0-99 integer bins: ~17 tokens, equal resolution per joint."""
+        # MartyEnv reports NaN for a joint it can't read (no encoder zero, gripper not homed); a NaN bin is garbage.
+        if torch.isnan(joint_pos).any():
+            raise ValueError(f"joint_pos has NaN readings: {joint_pos.tolist()}")
         lo, hi = JOINT_MIN.to(joint_pos.device), JOINT_MAX.to(joint_pos.device)
         bins = ((joint_pos - lo) / (hi - lo) * 99).round().clamp(0, 99).int().tolist()
         return [f"{p}. Joints: {' '.join(map(str, b))}" for p, b in zip(prompts, bins)]
@@ -144,7 +148,8 @@ class VisionLanguageModel:
         
         image_batch = [[image] for image in images]
 
-
+        # do_resize=False skips the upscale to 2048. With splitting off, the processor still squares every
+        # frame to max_image_size (512): marty's 16:9 frames are stretched, as SmolVLM stretches its own global image.
 
         inputs = self.processor(text=text_batch, images=image_batch, return_tensors="pt", padding=True, do_image_splitting=False,
                                 do_resize=False)
@@ -213,7 +218,7 @@ class RobotControlOutputHead(nn.Module):
     def __init__(self,
                  vla_output_dim,
                  hidden_dim=756,
-                 n_actions=9
+                 n_actions=6
                  ):
         super().__init__()
 

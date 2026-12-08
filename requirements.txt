@@ -4,13 +4,6 @@ num2words==0.5.14
 torchvision==0.29.2
 pillow==13.0.0
 
-# These three determine compatibility with each other and with the Python
-# version -- gymnasium-robotics constrains mujoco tightly. Verified working
-# together on Python 3.12.
-mujoco==3.11.0
-gymnasium==1.3.0
-gymnasium-robotics==1.4.2
-
 tensorboard==2.21.0
 torch==2.15.0
 # transformers imports it when present, and it must match torch's CUDA build.
@@ -25,5 +18,9 @@ huggingface_hub==2.4.0
 safetensors==0.8.0
 accelerate==1.15.0
 
-# Dataset reader, camera jitter and frames. Full hash: Beekeeper pip needs it.
-franka-kitchen-data @ git+https://github.com/bobcowher/franka-kitchen-data.git@a889afa37893bcc58ffd499b768be141439e0ae9
+# Dataset reader and frames (marty-v1-data), and the env for running on the arm
+# (marty_gym, from marty-v1's behavior-cloning branch; only scripts/play.py imports it).
+# Full commit hashes: Beekeeper's pip needs them. For local edits to either, run
+# `pip install -e <path>` over these.
+marty-v1-data @ git+https://github.com/bobcowher/marty-v1-data.git@a009eca17dccb518b1d597367906f6f003d03ab6
+marty-gym @ git+https://github.com/bobcowher/marty-v1.git@56c9b1093327e0148ff37b51dbd49190aa47425e

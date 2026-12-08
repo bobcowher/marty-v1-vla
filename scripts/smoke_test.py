@@ -1,3 +1,4 @@
+"""Model shapes and batch invariance on real shards. Usage: python scripts/smoke_test.py [dataset]"""
 import sys
 from pathlib import Path
 
@@ -9,15 +10,13 @@ import torch
 from PIL import Image, ImageDraw
 from config import SMOLVLM2_CONFIG_500M
 from agent import Agent
+from marty_v1_data.dataset import N_ACTIONS, N_JOINTS
 
-agent = Agent(data_path="dataset")
+agent = Agent(data_path=sys.argv[1] if len(sys.argv) > 1 else "dataset")
 vlm = agent.vlm
 
 n_params = sum(p.numel() for p in vlm.model.parameters())
 print(f"Loaded {SMOLVLM2_CONFIG_500M['model_id']} ({n_params/1e6:.0f}M params) on {vlm.device}")
-
-image = Image.new("RGB", (384, 384), "white")
-ImageDraw.Draw(image).rectangle([96, 96, 288, 288], fill="red")
 
 # Batch test: two real dataset frames plus two synthetic ones, all uint8 HWC
 # like process_observation hands out. Prompt lengths differ so padding is
@@ -25,18 +24,20 @@ ImageDraw.Draw(image).rectangle([96, 96, 288, 288], fill="red")
 states, _, _, tasks = agent.dataset.sample_batch(2)
 images, joint_pos = agent.process_observation(states)
 
-size = agent.image_size
-green = Image.new("RGB", (size, size), "white")
-ImageDraw.Draw(green).rectangle([size // 4, size // 4, 3 * size // 4, 3 * size // 4], fill="green")
-images += [np.array(image.resize((size, size))), np.array(green)]
-tasks  += ["What color is the square in this image?", "Square?"]
-joint_pos = torch.cat([joint_pos, torch.zeros(2, 9, device=joint_pos.device)])
+h, w = agent.image_size
+red = Image.new("RGB", (w, h), "white")
+ImageDraw.Draw(red).rectangle([w // 4, h // 4, 3 * w // 4, 3 * h // 4], fill="red")
+green = Image.new("RGB", (w, h), "white")
+ImageDraw.Draw(green).ellipse([w // 4, h // 4, 3 * w // 4, 3 * h // 4], fill="green")
+images += [np.array(red), np.array(green)]
+tasks  += ["What color is the square in this image?", "Circle?"]
+joint_pos = torch.cat([joint_pos, torch.zeros(2, N_JOINTS, device=joint_pos.device)])
 
 batched, _ = vlm.predict(images, tasks, joint_pos)
 print(batched)
 
-# 1. One chunk of chunk_size x 9 actions per sample.
-expected = (len(images), agent.chunk_size, 9)
+# 1. One chunk of chunk_size x 6 actions per sample.
+expected = (len(images), agent.chunk_size, N_ACTIONS)
 assert batched.shape == expected, f"expected {expected}, got {tuple(batched.shape)}"
 
 # 2. Clamped into the normalized action range.

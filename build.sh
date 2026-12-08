@@ -2,7 +2,6 @@
 
 source ~/anaconda3/etc/profile.d/conda.sh
 
-conda activate franka-kitchen-vla2 
+conda activate marty-v1-vla
 
-# python -u scripts/train_spam.py
 python scripts/train.py

@@ -1,9 +1,9 @@
 #!/bin/bash
 # Pull a run's checkpoint from Beekeeper into checkpoints/<run_ref>.pth.
-# Usage: ./download.sh [run_id] [project]   (defaults: latest run, franka-kitchen-vla2)
+# Usage: ./download.sh [run_id] [project]   (defaults: latest run, marty-v1-vla)
 set -euo pipefail
 
-PROJECT=${2:-franka-kitchen-vla2}
+PROJECT=${2:-marty-v1-vla}
 API=${BEEKEEPER_URL:-http://lab.local:5000}/api/v1/projects/$PROJECT
 REMOTE_FILE=checkpoints/smolvlm2.pth
 

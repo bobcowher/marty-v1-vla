@@ -1,44 +1,21 @@
-import os
-
-# MuJoCo picks its GL backend at import time and defaults to GLFW, which needs
-# an X display. Headless training servers have none, so fall back to EGL there.
-# setdefault, so the environment can still override.
-if not os.environ.get("DISPLAY"):
-    os.environ.setdefault("MUJOCO_GL", "egl")
-
 import numpy as np
 import torch
 import torch.nn.functional as F
-import itertools
 import math
 import datetime
 import subprocess
 from torch.optim.adam import Adam
-from gym_robotics_custom import make_kitchen_env, make_test_env
-
 
 from torch.utils.tensorboard import SummaryWriter
 
-from franka_kitchen_data import frames
-from franka_kitchen_data.camera_jitter import CameraJitter
-from franka_kitchen_data.dataset import Dataset
+from marty_v1_data import frames
+from marty_v1_data.dataset import N_ACTIONS, N_JOINTS, Dataset
 from vlm import VisionLanguageModel
-from tasks import CLOSE_PHRASES, CLOSE_TASKS, HELDOUT_PHRASES, TASK_PHRASES, TASKS, sample_phrases
 
 from config import SMOLVLM2_CONFIG_500M
 
-EVAL_TASKS = ["microwave", "hinge cabinet", "top burner"]
-# How a rollout's first stop went. Deployment succeeds on on_time and late: the task was complete when the policy stopped.
-STOPS = (
-    "on_time",     # complete at the stop, within done_window steps of the first reward
-    "late",        # complete at the stop, but later than that
-    "undone",      # stopped after the task completed, by which time it no longer was
-    "early",       # stopped before the task completed; it completed afterwards
-    "never",       # completed, never stopped
-    "false_stop",  # stopped, never completed
-    "none",        # never completed, never stopped
-)
-DEPLOYED_SUCCESS = ("on_time", "late")
+# Actions and joints are [base, shoulder, elbow, tilt, spinner, gripper]: five arm joints, then the gripper.
+N_ARM = 5
 
 
 def git(*args):
@@ -66,19 +43,16 @@ class Agent:
                  execute_steps=4,
                  warmup_steps=200,
                  min_lr_fraction=0.1,
-                 eval_rollouts=3,
-                 final_eval_rollouts=20,
                  done_threshold=0.5,
                  done_patience=2,
-                 done_window=20,
                  done_learning_rate=3e-4,
                  lora_rank=16,
                  max_buffer_size=100000,
                  grad_accum_steps=1,
                  done_grad_scale=0.1,
-                 camera_jitter_copies=0,
                  joint_offset_deg=3.0,
-                 finger_offset_mm=1.0):
+                 image_size=(180, 320),
+                 max_episode_steps=1200):
         # 0.26 (L1-equalized) left gripper error unchanged and drove the arm off target in run 4; revisit once the model sees joint state.
         self.gripper_weight = gripper_weight
         # Action chunking, as in ACT and diffusion policy: predict the next chunk_size actions, run the first execute_steps, then look again.
@@ -87,37 +61,32 @@ class Agent:
         # Linear warmup over warmup_steps, then cosine decay to min_lr_fraction of the peak LR by the last epoch.
         self.warmup_steps = warmup_steps
         self.min_lr_fraction = min_lr_fraction
-        self.eval_rollouts = eval_rollouts  # per task and wording, every 1000 steps
-        self.final_eval_rollouts = final_eval_rollouts
         self.learning_rate = learning_rate
         # Stop once done_prob reaches done_threshold on done_patience replans in a row.
         self.done_threshold = done_threshold
         self.done_patience = done_patience
-        self.done_window = done_window  # env steps after the first reward in which a stop counts as on time
         self.lora_rank = lora_rank  # adapter rank on every attention and MLP projection
 
         self.grad_accum_steps = grad_accum_steps  # batch_size is split into this many backward passes per optimizer step
-        self.max_episode_steps = 400  # longest demo on file is 314; a policy still going at 400 has failed
-        self.image_size = frames.VLM_SIZE  # matches the processor, so it skips resizing
+        # 60 s at 20 Hz. A guess until there are demos: set it just above the longest one.
+        self.max_episode_steps = max_episode_steps
+        # (height, width), a whole-number reduction of marty's 360x640 (frames.SUPPORTED_SIZES). The processor
+        # squares it to 512x512 either way, as SmolVLM does its own global image; (180, 320) keeps 100k steps
+        # at ~17 GB of RAM, where full resolution would need ~69 GB.
+        self.image_size = tuple(image_size)
 
-        env = make_kitchen_env([EVAL_TASKS[0]], "rgb_array", self.max_episode_steps, self.image_size)
-        num_actions = env.action_space.shape[0]
-        n_joints = env.observation_space["joint_pos"].shape[0]
-        # Hand-zeroing error on the real arm; runs 135/140 held up to about ±5 deg per joint with ±3 deg here.
-        joint_offset = np.r_[np.full(7, np.radians(joint_offset_deg)), np.full(n_joints - 7, finger_offset_mm / 1000)]
+        num_actions = N_ACTIONS
+        # Calibration error when a joint is re-zeroed; the Franka policy held up to about ±5 deg with ±3 deg here.
+        # The gripper reads its own homed stops, so it gets none.
+        joint_offset = np.r_[np.full(N_ARM, joint_offset_deg), np.zeros(N_JOINTS - N_ARM)]
         self.dataset = Dataset(max_size=max_buffer_size,
                                image_size=self.image_size,
                                n_actions=num_actions,
-                               n_joints=n_joints,
+                               n_joints=N_JOINTS,
                                joint_offset=joint_offset)
-        env.close()
 
         if not eval:
-            # Extra copies of every demo seen from a moved camera; needs (copies + 1) x the steps in max_buffer_size.
-            jitter = CameraJitter(copies=camera_jitter_copies, image_size=self.image_size) if camera_jitter_copies else None
-            self.dataset.load_data(path=data_path, jitter=jitter)
-            if jitter is not None:
-                jitter.close()
+            self.dataset.load_data(path=data_path)
 
         self.device = 'cuda:0' if torch.cuda.is_available() else 'cpu'
 
@@ -138,6 +107,11 @@ class Agent:
     def process_observation(self,obs):
         images    = obs['camera_scene']
         joint_pos = torch.tensor(obs['joint_pos'], dtype=torch.float32).to(self.device)
+
+        # MartyEnv gives full 360x640 frames; reduce them through the call load_data made on the shards,
+        # so the policy sees exactly what it trained on. Batches from the dataset are already reduced.
+        if images.shape[-3:-1] != self.image_size:
+            images = frames.resize(images, self.image_size)
 
         # Images stay uint8 HWC numpy for the processor, which moves them to
         # the GPU itself. A single frame from the env gets a batch dim here.
@@ -178,22 +152,24 @@ class Agent:
                 print(f"Epoch: {epoch} Loss: {loss} Done loss: {done_loss:.4f}", flush=True)
                 self.vlm.save_the_model()
 
+            # Kept per 1000 steps so a good point in training can't be overwritten by later saves. There is
+            # no sim to roll out in yet, so picking among them means running them on the arm.
             if(epoch and epoch % 1000 == 0):
-                self.eval(epoch, summary_writer)
+                self.vlm.save_the_model(f"checkpoints/smolvlm2-step{epoch}.pth")
 
         self.vlm.save_the_model()
-        self.eval(epochs, summary_writer, rollouts=self.final_eval_rollouts)
+        self.vlm.save_the_model(f"checkpoints/smolvlm2-step{epochs}.pth")
 
     def _get_microbatch_loss(self, batch_size):
         """Forward and backward on one sampled batch, scaled for accumulation; returns (loss, arm, gripper, done) as floats."""
         states, actions, action_mask, tasks = self.dataset.sample_batch(batch_size, self.chunk_size)
         images, joint_pos = self.process_observation(states)
-        actions = torch.tensor(actions).to(self.device).float()          # (batch, chunk, 9)
+        actions = torch.tensor(actions).to(self.device).float()          # (batch, chunk, 6)
         action_mask = torch.tensor(action_mask).to(self.device).float()  # (batch, chunk)
 
-        pred_actions, done_logits = self.vlm.forward(images, sample_phrases(tasks), joint_pos)
-        arm_loss     = masked_mse(pred_actions[..., :7], actions[..., :7], action_mask)
-        gripper_loss = masked_mse(pred_actions[..., 7:], actions[..., 7:], action_mask)
+        pred_actions, done_logits = self.vlm.forward(images, tasks, joint_pos)
+        arm_loss     = masked_mse(pred_actions[..., :N_ARM], actions[..., :N_ARM], action_mask)
+        gripper_loss = masked_mse(pred_actions[..., N_ARM:], actions[..., N_ARM:], action_mask)
         loss = arm_loss + self.gripper_weight * gripper_loss
         done_loss = self._done_loss(done_logits, states["row"])
 
@@ -215,26 +191,6 @@ class Agent:
         # About 4% of batches have no done frame; clamp keeps pos_weight finite there.
         return F.binary_cross_entropy_with_logits(logits, targets, pos_weight=(len(targets) - positives) / positives.clamp(min=1))
 
-    def eval(self, epoch, summary_writer, rollouts=None):
-        # Kept per eval so a good point in training can't be overwritten by later saves.
-        self.vlm.save_the_model(f"checkpoints/smolvlm2-step{epoch}.pth")
-        rollouts = rollouts or self.eval_rollouts
-        rows = []  # (wording, task, reached, stop), one per rollout
-        for wording, phrases in (("train", TASK_PHRASES), ("heldout", HELDOUT_PHRASES)):
-            for task in EVAL_TASKS:
-                cell = [self.test(task, phrases[task][i % len(phrases[task])]) for i in range(rollouts)]
-                counts = {"reached": sum(reached for reached, _ in cell)}
-                counts.update({s: sum(stop == s for _, stop in cell) for s in STOPS})
-                print(f"  eval {wording} {task}: {counts}", flush=True)
-                rows += [(wording, task, reached, stop) for reached, stop in cell]
-
-        # TensorBoard gets totals; per-cell detail (early, late, ...) is in the printout above.
-        groups = [("all", rows), ("heldout_wording", [r for r in rows if r[0] == "heldout"])]
-        groups += [(task.replace(" ", "_"), [r for r in rows if r[1] == task]) for task in EVAL_TASKS]
-        for name, picked in groups:
-            summary_writer.add_scalar(f"eval_success/{name}", np.mean([r[2] for r in picked]), epoch)
-            summary_writer.add_scalar(f"eval_stop/{name}", np.mean([r[3] in DEPLOYED_SUCCESS for r in picked]), epoch)
-
     def reset_policy(self):
         """Forget any queued actions; call at the start of every episode."""
         self.action_queue = []
@@ -253,61 +209,28 @@ class Agent:
         """The done rule: done_prob at or above done_threshold on done_patience replans in a row."""
         return self.done_streak >= self.done_patience
 
-    def rollout(self, env, obs, prompt, watch=None):
-        """Runs the policy from obs, the one loop both play.py and the eval use.
+    def rollout(self, env, obs, prompt):
+        """Runs the policy from obs until the done rule fires or max_episode_steps pass.
 
-        watch=None ends at the first stop, as a deployed robot would. watch=task keeps
-        going past an early stop until that task completes, so the eval also learns
-        whether the arm would have finished; every step up to the stop is the same.
-        Returns (obs, step of the first stop or None, tasks complete at the stop or
-        at the end, {task: step it first completed}). Steps count env steps taken."""
+        The live arm knows nothing about tasks, so there is no success to report: the
+        person watching judges that. Returns (obs, step the policy stopped at or None)."""
         self.reset_policy()
         self.vlm.model.eval()
-        stop_at, at_stop, first_done = None, None, {}
-        completions = []  # tasks complete after the last step taken
+        stop_at = None
         for t in range(self.max_episode_steps):
             action = self.get_action(obs, prompt)
-            if stop_at is None and self.stopping():
-                stop_at, at_stop = t, completions
-            if stop_at is not None and (watch is None or watch in first_done):
+            if self.stopping():
+                stop_at = t
                 break
-            obs, _, _, _, info = env.step(action)
-            completions = info["step_task_completions"]
-            for task in completions:
-                first_done.setdefault(task, t + 1)
+            obs, _, _, _, _ = env.step(action)
         self.vlm.model.train()
-        return obs, stop_at, completions if at_stop is None else at_stop, first_done
+        return obs, stop_at
 
     def run_command(self, env, obs, prompt):
         """Act until the done rule fires or time runs out, then go home.
 
-        Returns (obs, done fired, tasks complete when the policy stopped, tasks complete after homing)."""
-        obs, stop_at, at_stop, _ = self.rollout(env, obs, prompt)
-        for action in itertools.islice(env.home_actions(), env.max_steps):
-            obs, _, _, _, info = env.step(action)
-        worst = np.abs(env.home - env.unwrapped.data.qpos[:9]).max()
-        if worst >= env.tolerance:
-            print(f"Homing gave up after {env.max_steps} steps, worst joint still {worst:.3f} rad off", flush=True)
-        obs, _, _, _, info = env.step(np.zeros(env.action_space.shape[0]))
-        return obs, stop_at is not None, at_stop, info["step_task_completions"]
-
-    def test(self, task, prompt=None, render_mode="rgb_array"):
-        """One fresh-scene rollout in play.py's env and loop; returns (reached, one of STOPS).
-
-        reached: the task completed at some step, whether or not the policy had already
-        stopped. No homing: it comes after the stop, and has its own paired test."""
-        env = make_test_env(task, render_mode, self.max_episode_steps, self.image_size)
+        MartyEnv.reset() homes the arm (marty runs the move) and blocks until it is home.
+        Returns (obs after homing, whether done fired)."""
+        _, stop_at = self.rollout(env, obs, prompt)
         obs, _ = env.reset()
-        default_prompt = CLOSE_PHRASES[task][0] if task in CLOSE_TASKS else TASKS[task]
-        _, stop_at, at_stop, first_done = self.rollout(env, obs, prompt or default_prompt, watch=task)
-        env.close()
-        reached_at = first_done.get(task)
-        if stop_at is None:
-            return reached_at is not None, "none" if reached_at is None else "never"
-        if reached_at is None:
-            return False, "false_stop"
-        if stop_at < reached_at:
-            return True, "early"
-        if task not in at_stop:
-            return True, "undone"
-        return True, "on_time" if stop_at - reached_at < self.done_window else "late"
+        return obs, stop_at is not None
