@@ -82,9 +82,9 @@ def test_loads_shards_without_idle_steps(agent):
     assert agent.dataset.terminal_memory[:agent.dataset.mem_ctr].sum() == 2 * DONE_STEPS
 
 
-def test_idle_fraction_keeps_idle_steps(shards):
-    assert Agent(data_path=shards, max_buffer_size=200, idle_fraction=1.0).dataset.mem_ctr == 2 * STEPS
-    assert Agent(data_path=shards, max_buffer_size=200, idle_fraction=0.5).dataset.mem_ctr == 2 * (STEPS - 1)
+def test_keep_idle_keeps_idle_steps(shards):
+    assert Agent(data_path=shards, max_buffer_size=200, keep_idle=1.0).dataset.mem_ctr == 2 * STEPS
+    assert Agent(data_path=shards, max_buffer_size=200, keep_idle=0.5).dataset.mem_ctr == 2 * (STEPS - 1)
 
 
 def test_microbatch_trains_policy_and_done_head(agent):

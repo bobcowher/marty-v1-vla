@@ -9,9 +9,11 @@ from agent import Agent
 
 # grad_accum 2: on Franka the done pass's gradient took batch 64 to 24.8 GiB, over the 3090's 24 GB.
 # The processor feeds the model 512x512 either way, so marty's frames should cost the same.
-# IDLE_FRACTION (0 to 1) is the share of idle steps to train on, e.g. IDLE_FRACTION=0.2.
+# KEEP_IDLE (0 to 1) is the share of idle steps to train on, e.g. KEEP_IDLE=0.2.
+# CHUNK_SIZE is how many future actions each prediction covers (20 Hz steps), e.g. CHUNK_SIZE=32.
 # AUGMENT=1 shifts and colour-jitters every training frame (augment.py).
-agent = Agent(grad_accum_steps=2, idle_fraction=float(os.environ.get("IDLE_FRACTION", 0.0)),
+agent = Agent(grad_accum_steps=2, keep_idle=float(os.environ.get("KEEP_IDLE", 0.0)),
+              chunk_size=int(os.environ.get("CHUNK_SIZE", 8)),
               augment=os.environ.get("AUGMENT", "0") == "1")
 
 # EPOCHS overrides the length, e.g. EPOCHS=300 for a Beekeeper smoke run.
