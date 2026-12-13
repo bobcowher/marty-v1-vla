@@ -52,7 +52,8 @@ class Agent:
                  done_grad_scale=0.1,
                  joint_offset_deg=3.0,
                  image_size=(180, 320),
-                 max_episode_steps=1200):
+                 max_episode_steps=1200,
+                 idle_fraction=0.0):
         # 0.26 (L1-equalized) left gripper error unchanged and drove the arm off target in run 4; revisit once the model sees joint state.
         self.gripper_weight = gripper_weight
         # Action chunking, as in ACT and diffusion policy: predict the next chunk_size actions, run the first execute_steps, then look again.
@@ -86,7 +87,8 @@ class Agent:
                                joint_offset=joint_offset)
 
         if not eval:
-            self.dataset.load_data(path=data_path)
+            # Share of the idle (all-zero action) steps to train on: 0 drops them all, 1 keeps every one.
+            self.dataset.load_data(path=data_path, idle_fraction=idle_fraction)
 
         self.device = 'cuda:0' if torch.cuda.is_available() else 'cpu'
 
