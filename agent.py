@@ -10,6 +10,7 @@ from torch.utils.tensorboard import SummaryWriter
 
 from marty_v1_data import frames
 from marty_v1_data.dataset import N_ACTIONS, N_JOINTS, Dataset
+from augment import augment
 from vlm import VisionLanguageModel
 
 from config import SMOLVLM2_CONFIG_500M
@@ -53,7 +54,8 @@ class Agent:
                  joint_offset_deg=3.0,
                  image_size=(180, 320),
                  max_episode_steps=1200,
-                 idle_fraction=0.0):
+                 idle_fraction=0.0,
+                 augment=False):
         # 0.26 (L1-equalized) left gripper error unchanged and drove the arm off target in run 4; revisit once the model sees joint state.
         self.gripper_weight = gripper_weight
         # Action chunking, as in ACT and diffusion policy: predict the next chunk_size actions, run the first execute_steps, then look again.
@@ -67,6 +69,9 @@ class Agent:
         self.done_threshold = done_threshold
         self.done_patience = done_patience
         self.lora_rank = lora_rank  # adapter rank on every attention and MLP projection
+        # Shift and colour-jitter every training frame (augment.py); live frames are never touched.
+        self.augment = augment
+        self.augment_rng = np.random.default_rng()
 
         self.grad_accum_steps = grad_accum_steps  # batch_size is split into this many backward passes per optimizer step
         # 60 s at 20 Hz. A guess until there are demos: set it just above the longest one.
@@ -165,6 +170,8 @@ class Agent:
     def _get_microbatch_loss(self, batch_size):
         """Forward and backward on one sampled batch, scaled for accumulation; returns (loss, arm, gripper, done) as floats."""
         states, actions, action_mask, tasks = self.dataset.sample_batch(batch_size, self.chunk_size)
+        if self.augment:
+            states['camera_scene'] = augment(states['camera_scene'], self.augment_rng)
         images, joint_pos = self.process_observation(states)
         actions = torch.tensor(actions).to(self.device).float()          # (batch, chunk, 6)
         action_mask = torch.tensor(action_mask).to(self.device).float()  # (batch, chunk)
