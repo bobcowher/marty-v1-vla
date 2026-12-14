@@ -10,7 +10,7 @@ import torch
 from PIL import Image, ImageDraw
 from config import SMOLVLM2_CONFIG_500M
 from agent import Agent
-from marty_v1_data.dataset import N_ACTIONS, N_JOINTS
+from marty_v1_data import N_ACTIONS, N_JOINTS
 
 agent = Agent(data_path=sys.argv[1] if len(sys.argv) > 1 else "dataset")
 vlm = agent.vlm
