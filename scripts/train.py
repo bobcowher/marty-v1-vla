@@ -13,7 +13,7 @@ from agent import Agent
 # value on its own branch.
 #   keep_idle:  share (0 to 1) of the idle steps to train on.
 #   chunk_size: future actions per prediction, in 20 Hz steps.
-#   augment:    shift and colour-jitter every training frame (marty-v1-data's Dataset).
+#   augment:    shift and colour-jitter every training frame (marty-v1-data's sample_batch).
 agent = Agent(grad_accum_steps=2, keep_idle=0.0, chunk_size=8, augment=False)
 
 # EPOCHS overrides the length for a Beekeeper smoke run only, e.g. EPOCHS=300; a real run leaves it unset.

@@ -87,10 +87,15 @@ def test_keep_idle_keeps_idle_steps(shards):
     assert Agent(data_path=shards, max_buffer_size=200, keep_idle=0.5).dataset.mem_ctr == 2 * (STEPS - 1)
 
 
-def test_augment_reaches_the_dataset(shards):
-    """Augmentation is the data library's; Agent only passes the switch through."""
-    assert Agent(data_path=shards, max_buffer_size=200, augment=True).dataset.augment
-    assert not Agent(data_path=shards, max_buffer_size=200).dataset.augment
+def test_augment_reaches_sample_batch(agent, monkeypatch):
+    """Augmentation is the data library's; Agent only passes the switch to each training batch."""
+    seen = []
+    sample_batch = agent.dataset.sample_batch
+    monkeypatch.setattr(agent.dataset, "sample_batch", lambda *a, **kw: seen.append(kw.get("augment")) or sample_batch(*a, **kw))
+    monkeypatch.setattr(agent, "augment", True)
+    agent._get_microbatch_loss(2)
+    agent.optimizer.zero_grad()
+    assert seen == [True]
 
 
 def test_microbatch_trains_policy_and_done_head(agent):
