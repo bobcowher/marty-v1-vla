@@ -22,5 +22,5 @@ accelerate==1.15.0
 # (marty_gym, from marty-v1's behavior-cloning branch; only scripts/play.py imports it).
 # Full commit hashes: Beekeeper's pip needs them. For local edits to either, run
 # `pip install -e <path>` over these.
-marty-v1-data @ git+https://github.com/bobcowher/marty-v1-data.git@2aae40f11903e2a5628f837eca408612a02fce60
+marty-v1-data @ git+https://github.com/bobcowher/marty-v1-data.git@93c7d60aa0ca25d18c55aba0e2d35e8b7af2a5a5
 marty-gym @ git+https://github.com/bobcowher/marty-v1.git@56c9b1093327e0148ff37b51dbd49190aa47425e
