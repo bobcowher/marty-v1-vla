@@ -87,6 +87,12 @@ def test_keep_idle_keeps_idle_steps(shards):
     assert Agent(data_path=shards, max_buffer_size=200, keep_idle=0.5).dataset.mem_ctr == 2 * (STEPS - 1)
 
 
+def test_augment_reaches_the_dataset(shards):
+    """Augmentation is the data library's; Agent only passes the switch through."""
+    assert Agent(data_path=shards, max_buffer_size=200, augment=True).dataset.augment
+    assert not Agent(data_path=shards, max_buffer_size=200).dataset.augment
+
+
 def test_microbatch_trains_policy_and_done_head(agent):
     agent.optimizer.zero_grad()
     losses = agent._get_microbatch_loss(4)
