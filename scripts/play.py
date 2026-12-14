@@ -1,4 +1,4 @@
-"""Give the policy commands in a row on the real arm. Usage: python scripts/play.py [--checkpoint PATH] [--host marty.local]
+"""Give the policy commands in a row on the real arm. Usage: python scripts/play.py [--checkpoint PATH] [--host marty.local] [--chunk-size 8] [--execute-steps 8]
 
 The arm homes at the start and after every command. Between commands nothing is sent,
 so marty holds still (an action lasts 100 ms), and touching marty's own pad always wins.
@@ -18,9 +18,14 @@ from agent import Agent
 parser = argparse.ArgumentParser()
 parser.add_argument("--checkpoint", default="checkpoints/smolvlm2.pth")
 parser.add_argument("--host", default="marty.local")
+# --chunk-size must match the checkpoint's CHUNK_SIZE. Running all 8 of an 8-step chunk (0.4 s at 20 Hz)
+# stopped the arm dithering between directions that 4 steps (0.2 s) per replan showed.
+parser.add_argument("--chunk-size", type=int, default=8)
+parser.add_argument("--execute-steps", type=int, default=8)
 args = parser.parse_args()
 
-agent = Agent(eval=True, max_buffer_size=1)  # no data loaded, so no 100k-frame buffer
+agent = Agent(eval=True, max_buffer_size=1, chunk_size=args.chunk_size,  # no data loaded, so no 100k-frame buffer
+              execute_steps=args.execute_steps)
 agent.vlm.load_the_model(args.checkpoint)
 
 env = make_env("live", host=args.host, client_name=f"vla@{socket.gethostname()}")

@@ -63,18 +63,39 @@ class FakeEnv:
 
 
 @pytest.fixture(scope="module")
-def agent(tmp_path_factory):
+def shards(tmp_path_factory):
     root = tmp_path_factory.mktemp("dataset")
     rng = np.random.default_rng(0)
     write_shard(root, "pick up the red cup", rng)
     write_shard(root, "push the block left", rng)
-    return Agent(data_path=str(root), max_buffer_size=200)
+    return str(root)
+
+
+@pytest.fixture(scope="module")
+def agent(shards):
+    return Agent(data_path=shards, max_buffer_size=200)
 
 
 def test_loads_shards_without_idle_steps(agent):
     assert agent.dataset.mem_ctr == 2 * (STEPS - 2)
     assert agent.dataset.camera_scene_memory.shape[1:] == (180, 320, 3)
     assert agent.dataset.terminal_memory[:agent.dataset.mem_ctr].sum() == 2 * DONE_STEPS
+
+
+def test_keep_idle_keeps_idle_steps(shards):
+    assert Agent(data_path=shards, max_buffer_size=200, keep_idle=1.0).dataset.mem_ctr == 2 * STEPS
+    assert Agent(data_path=shards, max_buffer_size=200, keep_idle=0.5).dataset.mem_ctr == 2 * (STEPS - 1)
+
+
+def test_augment_reaches_sample_batch(agent, monkeypatch):
+    """Augmentation is the data library's; Agent only passes the switch to each training batch."""
+    seen = []
+    sample_batch = agent.dataset.sample_batch
+    monkeypatch.setattr(agent.dataset, "sample_batch", lambda *a, **kw: seen.append(kw.get("augment")) or sample_batch(*a, **kw))
+    monkeypatch.setattr(agent, "augment", True)
+    agent._get_microbatch_loss(2)
+    agent.optimizer.zero_grad()
+    assert seen == [True]
 
 
 def test_microbatch_trains_policy_and_done_head(agent):
