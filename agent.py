@@ -9,7 +9,7 @@ from torch.optim.adam import Adam
 from torch.utils.tensorboard import SummaryWriter
 
 from marty_v1_data import frames
-from marty_v1_data.dataset import N_ACTIONS, N_JOINTS, Dataset
+from marty_v1_data import N_ACTIONS, N_JOINTS, Dataset
 from vlm import VisionLanguageModel
 
 from config import SMOLVLM2_CONFIG_500M
@@ -80,18 +80,14 @@ class Agent:
         self.image_size = tuple(image_size)
 
         num_actions = N_ACTIONS
-        # Calibration error when a joint is re-zeroed; the Franka policy held up to about ±5 deg with ±3 deg here.
-        # The gripper reads its own homed stops, so it gets none.
-        joint_offset = np.r_[np.full(N_ARM, joint_offset_deg), np.zeros(N_JOINTS - N_ARM)]
-        self.dataset = Dataset(max_size=max_buffer_size,
-                               image_size=self.image_size,
-                               n_actions=num_actions,
-                               n_joints=N_JOINTS,
-                               joint_offset=joint_offset)
+        # Calibration error when a joint is re-zeroed, added to each training batch's joint readings; the Franka
+        # policy held up to about ±5 deg with ±3 deg here. The gripper reads its own homed stops, so it gets none.
+        self.joint_offset = np.r_[np.full(N_ARM, joint_offset_deg), np.zeros(N_JOINTS - N_ARM)]
+        self.dataset = Dataset(data_path)
 
         if not eval:
             # Share of the idle (all-zero action) steps to train on: 0 drops them all, 1 keeps every one.
-            self.dataset.load_data(path=data_path, keep_idle=keep_idle)
+            self.dataset.load(max_buffer_size, self.image_size, keep_idle=keep_idle)
 
         self.device = 'cuda:0' if torch.cuda.is_available() else 'cpu'
 
@@ -167,7 +163,8 @@ class Agent:
 
     def _get_microbatch_loss(self, batch_size):
         """Forward and backward on one sampled batch, scaled for accumulation; returns (loss, arm, gripper, done) as floats."""
-        states, actions, action_mask, tasks = self.dataset.sample_batch(batch_size, self.chunk_size, augment=self.augment)
+        states, actions, action_mask, tasks = self.dataset.sample_batch(batch_size, self.chunk_size, augment=self.augment,
+                                                                        joint_offset=self.joint_offset)
         images, joint_pos = self.process_observation(states)
         actions = torch.tensor(actions).to(self.device).float()          # (batch, chunk, 6)
         action_mask = torch.tensor(action_mask).to(self.device).float()  # (batch, chunk)

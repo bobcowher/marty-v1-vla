@@ -12,7 +12,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from marty_v1_data.dataset import N_ACTIONS, N_JOINTS, DatasetShard
+from marty_v1_data import N_ACTIONS, N_JOINTS, Dataset
 
 from agent import Agent
 
@@ -34,8 +34,8 @@ def live_obs(rng):
 
 
 def write_shard(root, task, rng):
-    shard = DatasetShard(STEPS, task, control_hz=20, gripper_present=True, calibration={},
-                         marty_commit="test", data_commit="test", root=str(root))
+    shard = Dataset(str(root)).new_shard(task, STEPS, control_hz=20, gripper_present=True, calibration={},
+                                         marty_commit="test", data_commit="test")
     for i in range(STEPS):
         action = np.zeros(6) if i in (3, 4) else rng.uniform(-1, 1, 6)  # two idle steps the reader drops
         info = {"jpeg": jpeg(rng), "link_ok": True, "applied_action": None, "state_t": i / 20,
@@ -87,15 +87,16 @@ def test_keep_idle_keeps_idle_steps(shards):
     assert Agent(data_path=shards, max_buffer_size=200, keep_idle=0.5).dataset.mem_ctr == 2 * (STEPS - 1)
 
 
-def test_augment_reaches_sample_batch(agent, monkeypatch):
-    """Augmentation is the data library's; Agent only passes the switch to each training batch."""
+def test_training_batches_get_augment_and_joint_offset(agent, monkeypatch):
+    """Both are the data library's per-batch options; Agent passes them to each training batch."""
     seen = []
     sample_batch = agent.dataset.sample_batch
-    monkeypatch.setattr(agent.dataset, "sample_batch", lambda *a, **kw: seen.append(kw.get("augment")) or sample_batch(*a, **kw))
+    monkeypatch.setattr(agent.dataset, "sample_batch", lambda *a, **kw: seen.append(kw) or sample_batch(*a, **kw))
     monkeypatch.setattr(agent, "augment", True)
     agent._get_microbatch_loss(2)
     agent.optimizer.zero_grad()
-    assert seen == [True]
+    assert len(seen) == 1 and seen[0]["augment"] is True
+    assert list(seen[0]["joint_offset"]) == [3.0] * 5 + [0.0]   # ±3 deg on the arm joints, none on the gripper
 
 
 def test_microbatch_trains_policy_and_done_head(agent):

@@ -24,7 +24,7 @@ parser.add_argument("--chunk-size", type=int, default=8)
 parser.add_argument("--execute-steps", type=int, default=8)
 args = parser.parse_args()
 
-agent = Agent(eval=True, max_buffer_size=1, chunk_size=args.chunk_size,  # no data loaded, so no 100k-frame buffer
+agent = Agent(eval=True, chunk_size=args.chunk_size,  # eval: no data is loaded
               execute_steps=args.execute_steps)
 agent.vlm.load_the_model(args.checkpoint)
 
