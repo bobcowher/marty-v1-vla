@@ -208,7 +208,12 @@ class Agent:
             
         action = self.action_queue.pop(0)
 
-        gripper_action = [0] if action[-1:] < 0.5 else [1]
+        if action[-1:] < -0.3:
+            gripper_action = [-1]
+        elif action[-1:] > 0.3:
+            gripper_action = [1]
+        else:
+            gripper_action = [0]
         
         action = np.concatenate([action[:-1], gripper_action])
 
