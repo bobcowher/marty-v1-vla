@@ -205,7 +205,14 @@ class Agent:
             chunks, done_prob = self.vlm.predict(images, [prompt], joint_pos)
             self.action_queue = list(chunks[0][:self.execute_steps].cpu().numpy())
             self.done_streak = self.done_streak + 1 if done_prob.item() >= self.done_threshold else 0
-        return self.action_queue.pop(0)
+            
+        action = self.action_queue.pop(0)
+
+        gripper_action = [0] if action[-1:] < 0.5 else [1]
+        
+        action = np.concatenate([action[:-1], gripper_action])
+
+        return action
 
     def stopping(self):
         """The done rule: done_prob at or above done_threshold on done_patience replans in a row."""
@@ -221,6 +228,7 @@ class Agent:
         stop_at = None
         for t in range(self.max_episode_steps):
             action = self.get_action(obs, prompt)
+            print(action)
             if self.stopping():
                 stop_at = t
                 break

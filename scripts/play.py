@@ -20,7 +20,7 @@ parser.add_argument("--checkpoint", default="checkpoints/smolvlm2.pth")
 parser.add_argument("--host", default="marty.local")
 # --chunk-size must match the checkpoint's CHUNK_SIZE. Running all 8 of an 8-step chunk (0.4 s at 20 Hz)
 # stopped the arm dithering between directions that 4 steps (0.2 s) per replan showed.
-parser.add_argument("--chunk-size", type=int, default=8)
+parser.add_argument("--chunk-size", type=int, default=16)
 parser.add_argument("--execute-steps", type=int, default=8)
 args = parser.parse_args()
 
