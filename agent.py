@@ -209,14 +209,12 @@ class Agent:
         action = self.action_queue.pop(0)
 
         if action[-1:] < -0.3:
-            gripper_action = [-1]
+            action[-1:] = -1
         elif action[-1:] > 0.3:
-            gripper_action = [1]
+            action[-1] = 1
         else:
-            gripper_action = [0]
+            action[-1] = 0
         
-        action = np.concatenate([action[:-1], gripper_action])
-
         return action
 
     def stopping(self):
@@ -233,7 +231,6 @@ class Agent:
         stop_at = None
         for t in range(self.max_episode_steps):
             action = self.get_action(obs, prompt)
-            print(action)
             if self.stopping():
                 stop_at = t
                 break
