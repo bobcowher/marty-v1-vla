@@ -17,4 +17,4 @@ from agent import Agent
 agent = Agent(grad_accum_steps=2, keep_idle=1.0, chunk_size=16, augment=False, max_buffer_size=150000)
 
 # EPOCHS overrides the length for a Beekeeper smoke run only, e.g. EPOCHS=300; a real run leaves it unset.
-agent.train(epochs=int(os.environ.get("EPOCHS", 12000)), batch_size=64)
+agent.train(epochs=int(os.environ.get("EPOCHS", 6000)), batch_size=64)
