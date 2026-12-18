@@ -55,7 +55,8 @@ class Agent:
                  image_size=(180, 320),
                  max_episode_steps=1200,
                  keep_idle=0.0,
-                 augment=False):
+                 augment=False,
+                 mirror=False):
         # 0.26 (L1-equalized) left gripper error unchanged and drove the arm off target in run 4; revisit once the model sees joint state.
         self.gripper_weight = gripper_weight
         # Action chunking, as in ACT and diffusion policy: predict the next chunk_size actions, run the first execute_steps, then look again.
@@ -71,6 +72,8 @@ class Agent:
         self.lora_rank = lora_rank  # adapter rank on every attention and MLP projection
         # Shift and colour-jitter every training frame (marty-v1-data's sample_batch); live frames are never touched.
         self.augment = augment
+        # Swap left and right in half the training samples: frame, base and spinner together (sample_batch's mirror).
+        self.mirror = mirror
 
         self.grad_accum_steps = grad_accum_steps  # batch_size is split into this many backward passes per optimizer step
         # 60 s at 20 Hz. A guess until there are demos: set it just above the longest one.
@@ -183,7 +186,8 @@ class Agent:
 
     def _get_microbatch_loss(self, batch_size):
         """Forward and backward on one sampled batch, scaled for accumulation; returns (loss, arm, gripper, done) as floats."""
-        batch = self.dataset.sample_batch(batch_size, self.chunk_size, augment=self.augment, joint_offset=self.joint_offset)
+        batch = self.dataset.sample_batch(batch_size, self.chunk_size, augment=self.augment,
+                                          joint_offset=self.joint_offset, mirror=self.mirror)
         loss, arm_loss, gripper_loss, done_loss = self._batch_losses(batch, self.dataset)
 
         # Done's loss reaches the LoRA at done_grad_scale, and only through the joint-free pass.

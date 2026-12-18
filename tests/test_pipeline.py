@@ -88,15 +88,16 @@ def test_keep_idle_keeps_idle_steps(shards):
     assert Agent(data_path=shards, max_buffer_size=200, keep_idle=0.5).dataset.mem_ctr == 2 * (STEPS - 1)
 
 
-def test_training_batches_get_augment_and_joint_offset(agent, monkeypatch):
+def test_training_batches_get_augment_mirror_and_joint_offset(agent, monkeypatch):
     """Both are the data library's per-batch options; Agent passes them to each training batch."""
     seen = []
     sample_batch = agent.dataset.sample_batch
     monkeypatch.setattr(agent.dataset, "sample_batch", lambda *a, **kw: seen.append(kw) or sample_batch(*a, **kw))
     monkeypatch.setattr(agent, "augment", True)
+    monkeypatch.setattr(agent, "mirror", True)
     agent._get_microbatch_loss(2)
     agent.optimizer.zero_grad()
-    assert len(seen) == 1 and seen[0]["augment"] is True
+    assert len(seen) == 1 and seen[0]["augment"] is True and seen[0]["mirror"] is True
     assert list(seen[0]["joint_offset"]) == [3.0] * 5 + [0.0]   # ±3 deg on the arm joints, none on the gripper
 
 
