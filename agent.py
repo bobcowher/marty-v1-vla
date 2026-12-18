@@ -56,7 +56,8 @@ class Agent:
                  max_episode_steps=1200,
                  keep_idle=0.0,
                  augment=False,
-                 mirror=False):
+                 mirror=False,
+                 joint_dropout=0.0):
         # 0.26 (L1-equalized) left gripper error unchanged and drove the arm off target in run 4; revisit once the model sees joint state.
         self.gripper_weight = gripper_weight
         # Action chunking, as in ACT and diffusion policy: predict the next chunk_size actions, run the first execute_steps, then look again.
@@ -74,6 +75,9 @@ class Agent:
         self.augment = augment
         # Swap left and right in half the training samples: frame, base and spinner together (sample_batch's mirror).
         self.mirror = mirror
+        # Share of training samples whose prompt leaves out the joint readings, so the policy has to aim from the
+        # image. Validation and the live arm always get them.
+        self.joint_dropout = joint_dropout
 
         self.grad_accum_steps = grad_accum_steps  # batch_size is split into this many backward passes per optimizer step
         # 60 s at 20 Hz. A guess until there are demos: set it just above the longest one.
@@ -188,7 +192,7 @@ class Agent:
         """Forward and backward on one sampled batch, scaled for accumulation; returns (loss, arm, gripper, done) as floats."""
         batch = self.dataset.sample_batch(batch_size, self.chunk_size, augment=self.augment,
                                           joint_offset=self.joint_offset, mirror=self.mirror)
-        loss, arm_loss, gripper_loss, done_loss = self._batch_losses(batch, self.dataset)
+        loss, arm_loss, gripper_loss, done_loss = self._batch_losses(batch, self.dataset, self.joint_dropout)
 
         # Done's loss reaches the LoRA at done_grad_scale, and only through the joint-free pass.
         ((loss + done_loss) / self.grad_accum_steps).backward()
@@ -202,14 +206,14 @@ class Agent:
         self.vlm.model.train()
         return tuple(losses)
 
-    def _batch_losses(self, batch, dataset):
+    def _batch_losses(self, batch, dataset, joint_dropout=0.0):
         """(loss, arm, gripper, done) as tensors for one of dataset's batches; shared by training and validation."""
         states, actions, action_mask, tasks = batch
         images, joint_pos = self.process_observation(states)
         actions = torch.tensor(actions).to(self.device).float()          # (batch, chunk, 6)
         action_mask = torch.tensor(action_mask).to(self.device).float()  # (batch, chunk)
 
-        pred_actions, done_logits = self.vlm.forward(images, tasks, joint_pos)
+        pred_actions, done_logits = self.vlm.forward(images, tasks, joint_pos, joint_dropout)
         arm_loss     = masked_mse(pred_actions[..., :N_ARM], actions[..., :N_ARM], action_mask)
         gripper_loss = masked_mse(pred_actions[..., N_ARM:], actions[..., N_ARM:], action_mask)
         loss = arm_loss + self.gripper_weight * gripper_loss

@@ -118,9 +118,12 @@ class VisionLanguageModel:
         return [f"{p}. Joints: {' '.join(map(str, b))}" for p, b in zip(prompts, bins)]
 
 
-    def forward(self, images, prompts, joint_pos):
-        """Action chunks from image, prompt and joints; done logits from a second pass without the joints."""
-        outputs = self._backbone(images, self._add_joint_state(prompts, joint_pos))
+    def forward(self, images, prompts, joint_pos, joint_dropout=0.0):
+        """Action chunks from image, prompt and joints; done logits from a second pass without the joints.
+        joint_dropout is each sample's chance of losing its joint text, for training only."""
+        action_prompts = [bare if drop else full for bare, full, drop in
+                          zip(prompts, self._add_joint_state(prompts, joint_pos), torch.rand(len(prompts)) < joint_dropout)]
+        outputs = self._backbone(images, action_prompts)
         actions = outputs.logits[:, -1, :].float().view(len(prompts), self.chunk_size, self.num_actions)
         # Done never sees the joint text, so it has to read the scene rather than the arm pose (probe 4, run 151).
         features = self._backbone(images, prompts).hidden_states[-1][:, -1, :]

@@ -101,6 +101,35 @@ def test_training_batches_get_augment_mirror_and_joint_offset(agent, monkeypatch
     assert list(seen[0]["joint_offset"]) == [3.0] * 5 + [0.0]   # ±3 deg on the arm joints, none on the gripper
 
 
+def test_joint_dropout_only_reaches_training_prompts(shards, monkeypatch):
+    """At 1.0 no training prompt has joints; validation and the live arm still get them all."""
+    agent = Agent(data_path=shards, val_path=shards, max_buffer_size=200, joint_dropout=1.0)
+    seen = []
+    backbone = agent.vlm._backbone
+    monkeypatch.setattr(agent.vlm, "_backbone", lambda images, prompts: seen.append(prompts) or backbone(images, prompts))
+    agent._get_microbatch_loss(4)
+    assert not any("Joints:" in p for p in seen[0])
+    seen.clear()
+    agent.validation_loss()
+    assert all("Joints:" in p for p in seen[0])
+    seen.clear()
+    agent.get_action(live_obs(np.random.default_rng(6)), "pick up the red cup")
+    assert "Joints:" in seen[0][0]
+
+
+def test_joint_dropout_drops_a_share_of_each_batch(agent, monkeypatch):
+    seen = []
+    backbone = agent.vlm._backbone
+    monkeypatch.setattr(agent.vlm, "_backbone", lambda images, prompts: seen.append(prompts) or backbone(images, prompts))
+    monkeypatch.setattr(agent, "joint_dropout", 0.25)
+    torch.manual_seed(0)
+    for _ in range(8):
+        agent._get_microbatch_loss(8)
+    agent.optimizer.zero_grad()
+    dropped = sum("Joints:" not in p for prompts in seen[::2] for p in prompts)  # every other pass is done's
+    assert 6 <= dropped <= 26  # 16 of 64 expected
+
+
 def test_microbatch_trains_policy_and_done_head(agent):
     agent.optimizer.zero_grad()
     losses = agent._get_microbatch_loss(4)
