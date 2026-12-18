@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -107,6 +108,24 @@ def test_microbatch_trains_policy_and_done_head(agent):
     assert lora and any(p.grad is not None and p.grad.abs().sum() > 0 for p in lora)
     assert agent.vlm.model.done_head.output.weight.grad.abs().sum() > 0
     agent.optimizer.zero_grad()
+
+
+def test_validation_scores_held_out_demos_without_training(shards):
+    """Same four losses as training, the same steps every time, and no gradient or change to the policy."""
+    agent = Agent(data_path=shards, val_path=shards, max_buffer_size=200)
+    trained = {n: p.detach().clone() for n, p in agent.vlm.model.named_parameters() if p.requires_grad}
+    first = agent.validation_loss()
+    assert len(first) == 4 and np.all(np.isfinite(first))
+    np.testing.assert_allclose(agent.validation_loss(), first, rtol=1e-3)
+    assert agent.vlm.model.training
+    for n, p in agent.vlm.model.named_parameters():
+        if p.requires_grad:
+            assert p.grad is None and torch.equal(p, trained[n]), n
+
+
+def test_validation_steps_are_the_same_in_every_run(shards):
+    rows = [[b[0]["row"].tolist() for b in Agent(data_path=shards, val_path=shards, max_buffer_size=200).val_batches] for _ in range(2)]
+    assert rows[0] == rows[1]
 
 
 def test_live_frame_gets_one_action_per_step(agent):

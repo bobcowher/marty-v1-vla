@@ -37,6 +37,7 @@ def masked_mse(pred, target, mask):
 class Agent:
 
     def __init__(self, eval=False, data_path="dataset",
+                 val_path=None,
                  learning_rate=0.0001,
                  gripper_weight=0.125,
                  chunk_size=8,
@@ -88,6 +89,18 @@ class Agent:
         if not eval:
             # Share of the idle (all-zero action) steps to train on: 0 drops them all, 1 keeps every one.
             self.dataset.load(max_buffer_size, self.image_size, keep_idle=keep_idle)
+
+        # Demos kept out of training, for the validation losses; None trains without them.
+        self.val_batches = []
+        if val_path and not eval:
+            self.val_dataset = Dataset(val_path)
+            self.val_dataset.load(max_buffer_size, self.image_size, keep_idle=keep_idle)
+            # Drawn once, with a fixed seed: every check, in every run, scores the same 512 steps.
+            # No augment, joint offset or rephrasing, so a change in the loss is a change in the policy.
+            rng_state = np.random.get_state()
+            np.random.seed(0)
+            self.val_batches = [self.val_dataset.sample_batch(32, chunk_size, vary_phrases=False) for _ in range(16)]
+            np.random.set_state(rng_state)
 
         self.device = 'cuda:0' if torch.cuda.is_available() else 'cpu'
 
@@ -151,6 +164,13 @@ class Agent:
 
             if(epoch % 100 == 0):
                 print(f"Epoch: {epoch} Loss: {loss} Done loss: {done_loss:.4f}", flush=True)
+                if self.val_batches:
+                    val_loss, val_arm_loss, val_gripper_loss, val_done_loss = self.validation_loss()
+                    summary_writer.add_scalar("validation_loss/action", val_loss, epoch)
+                    summary_writer.add_scalar("validation_loss/arm_joints", val_arm_loss, epoch)
+                    summary_writer.add_scalar("validation_loss/gripper", val_gripper_loss, epoch)
+                    summary_writer.add_scalar("validation_loss/done", val_done_loss, epoch)
+                    print(f"Epoch: {epoch} Validation loss: {val_loss} Done loss: {val_done_loss:.4f}", flush=True)
                 self.vlm.save_the_model()
 
             # Kept per 1000 steps so a good point in training can't be overwritten by later saves. There is
@@ -163,8 +183,24 @@ class Agent:
 
     def _get_microbatch_loss(self, batch_size):
         """Forward and backward on one sampled batch, scaled for accumulation; returns (loss, arm, gripper, done) as floats."""
-        states, actions, action_mask, tasks = self.dataset.sample_batch(batch_size, self.chunk_size, augment=self.augment,
-                                                                        joint_offset=self.joint_offset)
+        batch = self.dataset.sample_batch(batch_size, self.chunk_size, augment=self.augment, joint_offset=self.joint_offset)
+        loss, arm_loss, gripper_loss, done_loss = self._batch_losses(batch, self.dataset)
+
+        # Done's loss reaches the LoRA at done_grad_scale, and only through the joint-free pass.
+        ((loss + done_loss) / self.grad_accum_steps).backward()
+        return loss.item(), arm_loss.item(), gripper_loss.item(), done_loss.item()
+
+    @torch.no_grad()
+    def validation_loss(self):
+        """The training losses (loss, arm, gripper, done) on the held-out demos, as floats."""
+        self.vlm.model.eval()
+        losses = np.mean([[l.item() for l in self._batch_losses(batch, self.val_dataset)] for batch in self.val_batches], axis=0)
+        self.vlm.model.train()
+        return tuple(losses)
+
+    def _batch_losses(self, batch, dataset):
+        """(loss, arm, gripper, done) as tensors for one of dataset's batches; shared by training and validation."""
+        states, actions, action_mask, tasks = batch
         images, joint_pos = self.process_observation(states)
         actions = torch.tensor(actions).to(self.device).float()          # (batch, chunk, 6)
         action_mask = torch.tensor(action_mask).to(self.device).float()  # (batch, chunk)
@@ -173,11 +209,7 @@ class Agent:
         arm_loss     = masked_mse(pred_actions[..., :N_ARM], actions[..., :N_ARM], action_mask)
         gripper_loss = masked_mse(pred_actions[..., N_ARM:], actions[..., N_ARM:], action_mask)
         loss = arm_loss + self.gripper_weight * gripper_loss
-        done_loss = self._done_loss(done_logits, states["row"])
-
-        # Done's loss reaches the LoRA at done_grad_scale, and only through the joint-free pass.
-        ((loss + done_loss) / self.grad_accum_steps).backward()
-        return loss.item(), arm_loss.item(), gripper_loss.item(), done_loss.item()
+        return loss, arm_loss, gripper_loss, self._done_loss(done_logits, dataset.terminal_memory[states["row"]])
 
     def _lr_factor(self, epoch, epochs):
         """Linear warmup over warmup_steps, then cosine decay to min_lr_fraction by the last epoch."""
@@ -186,9 +218,9 @@ class Agent:
         progress = (epoch - self.warmup_steps) / max(1, epochs - self.warmup_steps)
         return self.min_lr_fraction + (1 - self.min_lr_fraction) * 0.5 * (1 + math.cos(math.pi * progress))
 
-    def _done_loss(self, logits, batch_rows):
+    def _done_loss(self, logits, is_done):
         """BCE on the demo's done label, with done frames weighted to count as much as all the others together."""
-        targets = torch.tensor(self.dataset.terminal_memory[batch_rows], dtype=logits.dtype, device=logits.device)
+        targets = torch.tensor(is_done, dtype=logits.dtype, device=logits.device)
         positives = targets.sum()
         # About 4% of batches have no done frame; clamp keeps pos_weight finite there.
         return F.binary_cross_entropy_with_logits(logits, targets, pos_weight=(len(targets) - positives) / positives.clamp(min=1))
