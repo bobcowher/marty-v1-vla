@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -87,16 +88,46 @@ def test_keep_idle_keeps_idle_steps(shards):
     assert Agent(data_path=shards, max_buffer_size=200, keep_idle=0.5).dataset.mem_ctr == 2 * (STEPS - 1)
 
 
-def test_training_batches_get_augment_and_joint_offset(agent, monkeypatch):
+def test_training_batches_get_augment_mirror_and_joint_offset(agent, monkeypatch):
     """Both are the data library's per-batch options; Agent passes them to each training batch."""
     seen = []
     sample_batch = agent.dataset.sample_batch
     monkeypatch.setattr(agent.dataset, "sample_batch", lambda *a, **kw: seen.append(kw) or sample_batch(*a, **kw))
     monkeypatch.setattr(agent, "augment", True)
+    monkeypatch.setattr(agent, "mirror", True)
     agent._get_microbatch_loss(2)
     agent.optimizer.zero_grad()
-    assert len(seen) == 1 and seen[0]["augment"] is True
+    assert len(seen) == 1 and seen[0]["augment"] is True and seen[0]["mirror"] is True
     assert list(seen[0]["joint_offset"]) == [3.0] * 5 + [0.0]   # ±3 deg on the arm joints, none on the gripper
+
+
+def test_joint_dropout_only_reaches_training_prompts(shards, monkeypatch):
+    """At 1.0 no training prompt has joints; validation and the live arm still get them all."""
+    agent = Agent(data_path=shards, val_path=shards, max_buffer_size=200, joint_dropout=1.0)
+    seen = []
+    backbone = agent.vlm._backbone
+    monkeypatch.setattr(agent.vlm, "_backbone", lambda images, prompts: seen.append(prompts) or backbone(images, prompts))
+    agent._get_microbatch_loss(4)
+    assert not any("Joints:" in p for p in seen[0])
+    seen.clear()
+    agent.validation_loss()
+    assert all("Joints:" in p for p in seen[0])
+    seen.clear()
+    agent.get_action(live_obs(np.random.default_rng(6)), "pick up the red cup")
+    assert "Joints:" in seen[0][0]
+
+
+def test_joint_dropout_drops_a_share_of_each_batch(agent, monkeypatch):
+    seen = []
+    backbone = agent.vlm._backbone
+    monkeypatch.setattr(agent.vlm, "_backbone", lambda images, prompts: seen.append(prompts) or backbone(images, prompts))
+    monkeypatch.setattr(agent, "joint_dropout", 0.25)
+    torch.manual_seed(0)
+    for _ in range(8):
+        agent._get_microbatch_loss(8)
+    agent.optimizer.zero_grad()
+    dropped = sum("Joints:" not in p for prompts in seen[::2] for p in prompts)  # every other pass is done's
+    assert 6 <= dropped <= 26  # 16 of 64 expected
 
 
 def test_microbatch_trains_policy_and_done_head(agent):
@@ -107,6 +138,24 @@ def test_microbatch_trains_policy_and_done_head(agent):
     assert lora and any(p.grad is not None and p.grad.abs().sum() > 0 for p in lora)
     assert agent.vlm.model.done_head.output.weight.grad.abs().sum() > 0
     agent.optimizer.zero_grad()
+
+
+def test_validation_scores_held_out_demos_without_training(shards):
+    """Same four losses as training, the same steps every time, and no gradient or change to the policy."""
+    agent = Agent(data_path=shards, val_path=shards, max_buffer_size=200)
+    trained = {n: p.detach().clone() for n, p in agent.vlm.model.named_parameters() if p.requires_grad}
+    first = agent.validation_loss()
+    assert len(first) == 4 and np.all(np.isfinite(first))
+    np.testing.assert_allclose(agent.validation_loss(), first, rtol=1e-3)
+    assert agent.vlm.model.training
+    for n, p in agent.vlm.model.named_parameters():
+        if p.requires_grad:
+            assert p.grad is None and torch.equal(p, trained[n]), n
+
+
+def test_validation_steps_are_the_same_in_every_run(shards):
+    rows = [[b[0]["row"].tolist() for b in Agent(data_path=shards, val_path=shards, max_buffer_size=200).val_batches] for _ in range(2)]
+    assert rows[0] == rows[1]
 
 
 def test_live_frame_gets_one_action_per_step(agent):
