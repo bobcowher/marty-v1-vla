@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from marty_v1_data import N_ACTIONS, N_JOINTS, Dataset
 
-from agent import Agent
+from agent import Agent, label_still_end_done
 
 STEPS = 30
 DONE_STEPS = 5
@@ -86,6 +86,35 @@ def test_loads_shards_without_idle_steps(agent):
 def test_keep_idle_keeps_idle_steps(shards):
     assert Agent(data_path=shards, max_buffer_size=200, keep_idle=1.0).dataset.mem_ctr == 2 * STEPS
     assert Agent(data_path=shards, max_buffer_size=200, keep_idle=0.5).dataset.mem_ctr == 2 * (STEPS - 1)
+
+
+def test_still_end_is_labelled_done(shards):
+    """Done reaches back to each demo's last motion and no further; only the done labels change."""
+    dataset = Dataset(shards)
+    dataset.load(200, (180, 320), keep_idle=1.0)
+    press = STEPS - DONE_STEPS
+    dataset.action_memory[press - 4:press] = 0           # first demo: still for 4 steps before the press
+    dataset.action_memory[STEPS + press - 4:STEPS + press] = 0
+    dataset.action_ok_memory[STEPS + press - 2] = False  # second: a fumble mark 2 steps before it
+    actions, action_ok = dataset.action_memory.copy(), dataset.action_ok_memory.copy()
+    label_still_end_done(dataset)
+    first, second = dataset.terminal_memory[:STEPS], dataset.terminal_memory[STEPS:2 * STEPS]
+    assert np.flatnonzero(first).tolist() == list(range(press - 4, STEPS))  # not the idle steps 3 and 4
+    assert np.flatnonzero(second).tolist() == list(range(press - 1, STEPS))
+    np.testing.assert_array_equal(dataset.action_memory, actions)
+    np.testing.assert_array_equal(dataset.action_ok_memory, action_ok)
+
+
+def test_agent_relabels_training_and_validation_only_when_asked(shards, monkeypatch):
+    load = Dataset.load
+    def load_with_still_end(self, *args, **kwargs):
+        load(self, *args, **kwargs)
+        self.action_memory[STEPS - DONE_STEPS - 3:STEPS - DONE_STEPS] = 0
+    monkeypatch.setattr(Dataset, "load", load_with_still_end)
+    for on, extra in ((True, 3), (False, 0)):
+        agent = Agent(data_path=shards, val_path=shards, max_buffer_size=200, keep_idle=1.0, still_end_is_done=on)
+        for dataset in (agent.dataset, agent.val_dataset):
+            assert dataset.terminal_memory[:dataset.mem_ctr].sum() == 2 * DONE_STEPS + extra
 
 
 def test_training_batches_get_augment_mirror_and_joint_offset(agent, monkeypatch):

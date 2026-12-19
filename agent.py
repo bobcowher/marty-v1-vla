@@ -34,6 +34,20 @@ def masked_mse(pred, target, mask):
     return (per_step * mask).sum() / mask.sum()
 
 
+def label_still_end_done(dataset):
+    """Label done every step after a demo's last motion. Done is a button press, a median 0.3 s after the arm
+    stops, so the steps in between look done but were recorded as not done. Their actions still train the policy."""
+    start = 0
+    for end in np.unique(dataset.episode_end_memory[:dataset.mem_ctr]):
+        done = dataset.terminal_memory[start:end]  # a view: writing to it relabels the dataset
+        # An excluded step (fumble mark, link drop) counts as motion: its action can't show the arm was still.
+        moving = dataset.action_memory[start:end].any(axis=1) | ~dataset.action_ok_memory[start:end]
+        before_press = np.flatnonzero(moving & ~done)
+        if done.any() and len(before_press):
+            done[before_press[-1] + 1:] = True
+        start = end
+
+
 class Agent:
 
     def __init__(self, eval=False, data_path="dataset",
@@ -57,7 +71,8 @@ class Agent:
                  keep_idle=0.0,
                  augment=False,
                  mirror=False,
-                 joint_dropout=0.0):
+                 joint_dropout=0.0,
+                 still_end_is_done=False):
         # 0.26 (L1-equalized) left gripper error unchanged and drove the arm off target in run 4; revisit once the model sees joint state.
         self.gripper_weight = gripper_weight
         # Action chunking, as in ACT and diffusion policy: predict the next chunk_size actions, run the first execute_steps, then look again.
@@ -96,12 +111,17 @@ class Agent:
         if not eval:
             # Share of the idle (all-zero action) steps to train on: 0 drops them all, 1 keeps every one.
             self.dataset.load(max_buffer_size, self.image_size, keep_idle=keep_idle)
+            if still_end_is_done:
+                label_still_end_done(self.dataset)
 
         # Demos kept out of training, for the validation losses; None trains without them.
         self.val_batches = []
         if val_path and not eval:
             self.val_dataset = Dataset(val_path)
             self.val_dataset.load(max_buffer_size, self.image_size, keep_idle=keep_idle)
+            # Same labels as training, so validation_loss/done can't be compared with a run that has this off.
+            if still_end_is_done:
+                label_still_end_done(self.val_dataset)
             # Drawn once, with a fixed seed: every check, in every run, scores the same 512 steps.
             # No augment, joint offset or rephrasing, so a change in the loss is a change in the policy.
             rng_state = np.random.get_state()
