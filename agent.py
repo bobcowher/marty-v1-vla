@@ -57,7 +57,8 @@ class Agent:
                  keep_idle=0.0,
                  augment=False,
                  mirror=False,
-                 joint_dropout=0.0):
+                 joint_dropout=0.0,
+                 vision_lora=False):
         # 0.26 (L1-equalized) left gripper error unchanged and drove the arm off target in run 4; revisit once the model sees joint state.
         self.gripper_weight = gripper_weight
         # Action chunking, as in ACT and diffusion policy: predict the next chunk_size actions, run the first execute_steps, then look again.
@@ -116,7 +117,8 @@ class Agent:
                                        num_actions=num_actions,
                                        chunk_size=self.chunk_size,
                                        lora_rank=lora_rank,
-                                       done_grad_scale=done_grad_scale)
+                                       done_grad_scale=done_grad_scale,
+                                       vision_lora=vision_lora)  # LoRA on the vision encoder and connector too
         self.reset_policy()
 
         # Group 0 is the policy, which follows the LR schedule; group 1 is the done head at a constant rate.

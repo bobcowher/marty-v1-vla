@@ -140,6 +140,45 @@ def test_microbatch_trains_policy_and_done_head(agent):
     agent.optimizer.zero_grad()
 
 
+def test_vision_lora_trains_the_vision_encoder_and_connector(shards):
+    agent = Agent(data_path=shards, max_buffer_size=200, vision_lora=True)
+    agent._get_microbatch_loss(4)
+    in_optimizer = {id(p) for p in agent.optimizer.param_groups[0]["params"]}
+    ups = {n: p for n, p in agent.vlm.model.named_parameters()
+           if n.endswith("up.weight") and n.startswith(("model.vision_model.", "model.connector."))}
+    assert len(ups) == 12 * 6 + 1  # 12 layers of 4 attention and 2 MLP projections, and the connector's one
+    for n, p in ups.items():
+        assert p.grad is not None and p.grad.abs().sum() > 0 and id(p) in in_optimizer, n
+
+
+def test_vision_lora_starts_the_rest_from_the_same_weights(shards):
+    with_vision = dict(Agent(data_path=shards, max_buffer_size=200, vision_lora=True).vlm.model.named_parameters())
+    for n, p in Agent(data_path=shards, max_buffer_size=200).vlm.model.named_parameters():
+        if p.requires_grad:
+            assert torch.equal(p, with_vision[n]), n
+
+
+def test_one_model_swaps_between_checkpoints_with_and_without_vision_lora(shards, tmp_path):
+    """The arm's server loads every checkpoint into the same Agent, whichever way each was trained."""
+    obs, paths, expected = live_obs(np.random.default_rng(8)), {}, {}
+    for vision_lora in (False, True):
+        trained = Agent(data_path=shards, max_buffer_size=200, vision_lora=vision_lora)
+        with torch.no_grad():
+            for n, p in trained.vlm.model.named_parameters():
+                if n.endswith("up.weight"):
+                    p.normal_(std=0.01)
+        images, joint_pos = trained.process_observation(obs)
+        expected[vision_lora] = trained.vlm.predict(images, ["pick up the red cup"], joint_pos)[0]
+        paths[vision_lora] = str(tmp_path / f"{vision_lora}.pth")
+        trained.vlm.save_the_model(paths[vision_lora])
+    assert not torch.allclose(expected[False], expected[True], atol=1e-3)
+
+    server = Agent(eval=True, max_buffer_size=1)
+    for vision_lora in (False, True, False, True):
+        server.vlm.load_the_model(paths[vision_lora])
+        torch.testing.assert_close(server.vlm.predict(images, ["pick up the red cup"], joint_pos)[0], expected[vision_lora])
+
+
 def test_validation_scores_held_out_demos_without_training(shards):
     """Same four losses as training, the same steps every time, and no gradient or change to the policy."""
     agent = Agent(data_path=shards, val_path=shards, max_buffer_size=200)
