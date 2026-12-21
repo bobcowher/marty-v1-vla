@@ -16,8 +16,9 @@ from agent import Agent
 #   augment:    shift and colour-jitter every training frame (marty-v1-data's sample_batch).
 #   mirror:     swap left and right in half the training samples (marty-v1-data's sample_batch).
 #   joint_dropout: share of training samples whose prompt leaves out the joint readings.
+#   adam_beta1: Adam's momentum; 0.9 blends about 10 batches into each update, 0.5 about 2.
 #   group_by_task: each batch from one task, tasks picked in proportion to their steps (marty-v1-data's sample_batch).
-agent = Agent(grad_accum_steps=1, keep_idle=1.0, chunk_size=16, augment=True, mirror=True, joint_dropout=0.25, group_by_task=True,
+agent = Agent(grad_accum_steps=1, keep_idle=1.0, chunk_size=16, augment=True, mirror=True, joint_dropout=0.25, group_by_task=True, adam_beta1=0.5,
               val_path="/data/datasets/marty-v1-validation",  # on lab: 5% of the demos, never trained on
               max_buffer_size=200000)
 

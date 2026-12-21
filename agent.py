@@ -58,7 +58,8 @@ class Agent:
                  augment=False,
                  mirror=False,
                  joint_dropout=0.0,
-                 group_by_task=False):
+                 group_by_task=False,
+                 adam_beta1=0.9):
         # 0.26 (L1-equalized) left gripper error unchanged and drove the arm off target in run 4; revisit once the model sees joint state.
         self.gripper_weight = gripper_weight
         # Action chunking, as in ACT and diffusion policy: predict the next chunk_size actions, run the first execute_steps, then look again.
@@ -127,7 +128,9 @@ class Agent:
         self.optimizer = Adam([{"params": [p for n, p in self.vlm.model.named_parameters()
                                            if p.requires_grad and not n.startswith("done_head.")]},
                                {"params": self.vlm.model.done_head.parameters(), "lr": done_learning_rate}],
-                              self.learning_rate)
+                              self.learning_rate,
+                              # Momentum: 0.9 blends about the last 10 batches into each update, 0.5 about 2.
+                              betas=(adam_beta1, 0.999))
 
     def process_observation(self,obs):
         images    = obs['camera_scene']

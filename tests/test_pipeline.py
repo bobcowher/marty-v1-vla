@@ -131,6 +131,11 @@ def test_joint_dropout_drops_a_share_of_each_batch(agent, monkeypatch):
     assert 6 <= dropped <= 26  # 16 of 64 expected
 
 
+def test_adam_beta1_sets_both_groups_momentum(shards):
+    agent = Agent(data_path=shards, max_buffer_size=200, adam_beta1=0.5)
+    assert [g["betas"] for g in agent.optimizer.param_groups] == [(0.5, 0.999)] * 2
+
+
 def test_microbatch_trains_policy_and_done_head(agent):
     agent.optimizer.zero_grad()
     losses = agent._get_microbatch_loss(4)
