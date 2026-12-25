@@ -57,7 +57,8 @@ class Agent:
                  augment=False,
                  mirror=False,
                  joint_dropout=0.0,
-                 vision_lora=False):
+                 vision_lora=False,
+                 task_power=1.0):
         # 0.26 (L1-equalized) left gripper error unchanged and drove the arm off target in run 4; revisit once the model sees joint state.
         self.gripper_weight = gripper_weight
         # Action chunking, as in ACT and diffusion policy: predict the next chunk_size actions, run the first execute_steps, then look again.
@@ -78,6 +79,9 @@ class Agent:
         # Share of training samples whose prompt leaves out the joint readings, so the policy has to aim from the
         # image. Validation and the live arm always get them.
         self.joint_dropout = joint_dropout
+        # Temperature-weighted mixed-task sampling: task weight is (usable steps) ** task_power. 1.0 = uniform by step;
+        # 0.5 = square-root weighting (lifts smaller tasks without starving the majority task). Validation stays at 1.0.
+        self.task_power = task_power
 
         self.grad_accum_steps = grad_accum_steps  # batch_size is split into this many backward passes per optimizer step
         # 60 s at 20 Hz. A guess until there are demos: set it just above the longest one.
@@ -192,7 +196,8 @@ class Agent:
     def _get_microbatch_loss(self, batch_size):
         """Forward and backward on one sampled batch, scaled for accumulation; returns (loss, arm, gripper, done) as floats."""
         batch = self.dataset.sample_batch(batch_size, self.chunk_size, augment=self.augment,
-                                          joint_offset=self.joint_offset, mirror=self.mirror)
+                                          joint_offset=self.joint_offset, mirror=self.mirror,
+                                          task_power=self.task_power)
         loss, arm_loss, gripper_loss, done_loss = self._batch_losses(batch, self.dataset, self.joint_dropout)
 
         # Done's loss reaches the LoRA at done_grad_scale, and only through the joint-free pass.

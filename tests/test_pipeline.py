@@ -95,9 +95,10 @@ def test_training_batches_get_augment_mirror_and_joint_offset(agent, monkeypatch
     monkeypatch.setattr(agent.dataset, "sample_batch", lambda *a, **kw: seen.append(kw) or sample_batch(*a, **kw))
     monkeypatch.setattr(agent, "augment", True)
     monkeypatch.setattr(agent, "mirror", True)
+    monkeypatch.setattr(agent, "task_power", 0.5)
     agent._get_microbatch_loss(2)
     agent.optimizer.zero_grad()
-    assert len(seen) == 1 and seen[0]["augment"] is True and seen[0]["mirror"] is True
+    assert len(seen) == 1 and seen[0]["augment"] is True and seen[0]["mirror"] is True and seen[0]["task_power"] == 0.5
     assert list(seen[0]["joint_offset"]) == [3.0] * 5 + [0.0]   # ±3 deg on the arm joints, none on the gripper
 
 
