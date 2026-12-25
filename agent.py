@@ -48,7 +48,6 @@ class Agent:
                  done_patience=2,
                  done_learning_rate=3e-4,
                  lora_rank=16,
-                 max_buffer_size=100000,
                  grad_accum_steps=1,
                  done_grad_scale=0.1,
                  joint_offset_deg=3.0,
@@ -96,13 +95,13 @@ class Agent:
 
         if not eval:
             # Share of the idle (all-zero action) steps to train on: 0 drops them all, 1 keeps every one.
-            self.dataset.load(max_buffer_size, self.image_size, keep_idle=keep_idle)
+            self.dataset.load(self.image_size, keep_idle=keep_idle)
 
         # Demos kept out of training, for the validation losses; None trains without them.
         self.val_batches = []
         if val_path and not eval:
             self.val_dataset = Dataset(val_path)
-            self.val_dataset.load(max_buffer_size, self.image_size, keep_idle=keep_idle)
+            self.val_dataset.load(self.image_size, keep_idle=keep_idle)
             # Drawn once, with a fixed seed: every check, in every run, scores the same 512 steps.
             # No augment, joint offset or rephrasing, so a change in the loss is a change in the policy.
             rng_state = np.random.get_state()
