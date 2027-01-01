@@ -13,6 +13,10 @@ JOINT_MIN = torch.tensor([-90.0, -52.3,  -5.8, -90.0, -90.0, 0.0])
 JOINT_MAX = torch.tensor([ 90.0, 102.7, 137.4,  90.0,  90.0, 1.0])
 # Saved with every checkpoint; one trained with done on the joint-text pass would load silently and misbehave.
 DONE_INPUT = "image_and_prompt"
+# The linear layers LoRA wraps: every attention and MLP projection of each part.
+TEXT_LORA = ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
+VISION_LORA = ("q_proj", "k_proj", "v_proj", "out_proj", "fc1", "fc2")
+CONNECTOR_LORA = ("proj",)
 
 
 def scale_grad(x, scale):
@@ -49,8 +53,8 @@ class VisionLanguageModel:
         for param in self.model.parameters():
             param.requires_grad = False
 
-        # After the freeze, so the new adapters are the only trainable weights in the text model; the backbone stays frozen bf16.
-        add_lora(self.model.model.text_model, lora_rank, lora_alpha)
+        # After the freeze, so the new adapters are the only trainable weights in the backbone; the rest stays frozen bf16.
+        add_lora(self.model.model.text_model, TEXT_LORA, lora_rank, lora_alpha)
 
         # One flat output per action in the chunk; forward reshapes it to (chunk, actions).
         self.model.lm_head = RobotControlOutputHead(vla_output_dim=self.config["emb_dim"],
@@ -59,6 +63,14 @@ class VisionLanguageModel:
         # The HF forward never calls it; our forward runs it on the last hidden state.
         self.model.done_head = DoneHead(vla_output_dim=self.config["emb_dim"], 
                                         hidden_dim=done_hidden_dim)
+
+        # After the heads, so every part starts from the same random weights as runs 34 and 35.
+        add_lora(self.model.model.vision_model, VISION_LORA, lora_rank, lora_alpha)
+        add_lora(self.model.model.connector, CONNECTOR_LORA, lora_rank, lora_alpha)
+        # Recompute the encoder's activations in the backward pass: stored, batch 64 in two halves needs over 28 GiB.
+        # Same gradients. It only acts in train mode, and from_pretrained returns the model in eval mode.
+        self.model.model.vision_model.gradient_checkpointing_enable({"use_reentrant": False})
+        self.model.model.vision_model.train()
 
         self.model.to(self.device)
 
@@ -188,12 +200,11 @@ class LoRALinear(nn.Module):
         return self.base(x) + self.up(self.down(x)) * self.scale
 
 
-def add_lora(text_model, rank, alpha):
-    """Adapters on every attention and MLP projection; everything else in the text model stays frozen."""
-    for layer in text_model.layers:
-        for parent, names in ((layer.self_attn, ("q_proj", "k_proj", "v_proj", "o_proj")),
-                              (layer.mlp, ("gate_proj", "up_proj", "down_proj"))):
-            for name in names:
+def add_lora(module, names, rank, alpha):
+    """Adapters on every linear layer in module with one of these names; everything else in it stays frozen."""
+    for parent in list(module.modules()):
+        for name in names:
+            if isinstance(getattr(parent, name, None), nn.Linear):
                 setattr(parent, name, LoRALinear(getattr(parent, name), rank, alpha))
 
 

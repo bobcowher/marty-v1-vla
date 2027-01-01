@@ -74,7 +74,7 @@ def shards(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def agent(shards):
-    return Agent(data_path=shards, max_buffer_size=200)
+    return Agent(data_path=shards)
 
 
 def test_loads_shards_without_idle_steps(agent):
@@ -84,8 +84,8 @@ def test_loads_shards_without_idle_steps(agent):
 
 
 def test_keep_idle_keeps_idle_steps(shards):
-    assert Agent(data_path=shards, max_buffer_size=200, keep_idle=1.0).dataset.mem_ctr == 2 * STEPS
-    assert Agent(data_path=shards, max_buffer_size=200, keep_idle=0.5).dataset.mem_ctr == 2 * (STEPS - 1)
+    assert Agent(data_path=shards, keep_idle=1.0).dataset.mem_ctr == 2 * STEPS
+    assert Agent(data_path=shards, keep_idle=0.5).dataset.mem_ctr == 2 * (STEPS - 1)
 
 
 def test_training_batches_get_augment_mirror_and_joint_offset(agent, monkeypatch):
@@ -103,7 +103,7 @@ def test_training_batches_get_augment_mirror_and_joint_offset(agent, monkeypatch
 
 def test_joint_dropout_only_reaches_training_prompts(shards, monkeypatch):
     """At 1.0 no training prompt has joints; validation and the live arm still get them all."""
-    agent = Agent(data_path=shards, val_path=shards, max_buffer_size=200, joint_dropout=1.0)
+    agent = Agent(data_path=shards, val_path=shards, joint_dropout=1.0)
     seen = []
     backbone = agent.vlm._backbone
     monkeypatch.setattr(agent.vlm, "_backbone", lambda images, prompts: seen.append(prompts) or backbone(images, prompts))
@@ -140,9 +140,48 @@ def test_microbatch_trains_policy_and_done_head(agent):
     agent.optimizer.zero_grad()
 
 
+def test_vision_lora_trains_the_vision_encoder_and_connector(shards):
+    agent = Agent(data_path=shards)
+    agent._get_microbatch_loss(4)
+    in_optimizer = {id(p) for p in agent.optimizer.param_groups[0]["params"]}
+    ups = {n: p for n, p in agent.vlm.model.named_parameters()
+           if n.endswith("up.weight") and n.startswith(("model.vision_model.", "model.connector."))}
+    assert len(ups) == 12 * 6 + 1  # 12 layers of 4 attention and 2 MLP projections, and the connector's one
+    for n, p in ups.items():
+        assert p.grad is not None and p.grad.abs().sum() > 0 and id(p) in in_optimizer, n
+
+
+def test_checkpoint_round_trip_restores_the_policy(shards, tmp_path):
+    trained, path = Agent(data_path=shards), str(tmp_path / "trained.pth")
+    with torch.no_grad():
+        for n, p in trained.vlm.model.named_parameters():
+            if n.endswith("up.weight"):
+                p.normal_(std=0.01)
+    images, joint_pos = trained.process_observation(live_obs(np.random.default_rng(8)))
+    expected = trained.vlm.predict(images, ["pick up the red cup"], joint_pos)[0]
+    trained.vlm.save_the_model(path)
+
+    server = Agent(eval=True)
+    assert not torch.allclose(server.vlm.predict(images, ["pick up the red cup"], joint_pos)[0], expected, atol=1e-3)
+    server.vlm.load_the_model(path)
+    torch.testing.assert_close(server.vlm.predict(images, ["pick up the red cup"], joint_pos)[0], expected)
+
+
+def test_checkpoint_without_vision_lora_is_rejected(agent, tmp_path):
+    """Runs before 34 never trained these adapters; loading one must fail, not run with them at random."""
+    path = str(tmp_path / "old.pth")
+    agent.vlm.save_the_model(path)
+    checkpoint = torch.load(path)
+    checkpoint["trainable"] = {n: p for n, p in checkpoint["trainable"].items()
+                               if not n.startswith(("model.vision_model.", "model.connector."))}
+    torch.save(checkpoint, path)
+    with pytest.raises(ValueError, match="lacks trained parameters"):
+        agent.vlm.load_the_model(path)
+
+
 def test_validation_scores_held_out_demos_without_training(shards):
     """Same four losses as training, the same steps every time, and no gradient or change to the policy."""
-    agent = Agent(data_path=shards, val_path=shards, max_buffer_size=200)
+    agent = Agent(data_path=shards, val_path=shards)
     trained = {n: p.detach().clone() for n, p in agent.vlm.model.named_parameters() if p.requires_grad}
     first = agent.validation_loss()
     assert len(first) == 4 and np.all(np.isfinite(first))
@@ -154,7 +193,7 @@ def test_validation_scores_held_out_demos_without_training(shards):
 
 
 def test_validation_steps_are_the_same_in_every_run(shards):
-    rows = [[b[0]["row"].tolist() for b in Agent(data_path=shards, val_path=shards, max_buffer_size=200).val_batches] for _ in range(2)]
+    rows = [[b[0]["row"].tolist() for b in Agent(data_path=shards, val_path=shards).val_batches] for _ in range(2)]
     assert rows[0] == rows[1]
 
 
