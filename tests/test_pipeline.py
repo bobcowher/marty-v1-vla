@@ -167,6 +167,17 @@ def test_checkpoint_round_trip_restores_the_policy(shards, tmp_path):
     torch.testing.assert_close(server.vlm.predict(images, ["pick up the red cup"], joint_pos)[0], expected)
 
 
+def test_training_records_its_dataset(shards, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    agent = Agent(data_path=shards)
+    agent.train(epochs=1, batch_size=2)
+    assert "2 demos, 2 tasks" in capsys.readouterr().out
+    trained_on, agent.vlm.trained_on = agent.vlm.trained_on, None
+    assert {t["task"]: t["demos"] for t in trained_on} == {"pick_up_the_red_cup": 1, "push_the_block_left": 1}
+    agent.vlm.load_the_model()
+    assert agent.vlm.trained_on == trained_on
+
+
 def test_checkpoint_without_vision_lora_is_rejected(agent, tmp_path):
     """Runs before 34 never trained these adapters; loading one must fail, not run with them at random."""
     path = str(tmp_path / "old.pth")

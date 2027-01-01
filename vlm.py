@@ -75,6 +75,8 @@ class VisionLanguageModel:
         self.model.to(self.device)
 
         self.checkpoint_path = "checkpoints/smolvlm2.pth"
+        # Demos per task, set by Agent.train and saved with every checkpoint. None in one that predates it.
+        self.trained_on = None
 
         summary(self.model, depth=2) 
 
@@ -89,7 +91,8 @@ class VisionLanguageModel:
                      if param.requires_grad}
 
         os.makedirs(os.path.dirname(checkpoint_path) or ".", exist_ok=True)
-        torch.save({"revision": self.config["revision"], "done_input": DONE_INPUT, "trainable": trainable}, checkpoint_path)
+        torch.save({"revision": self.config["revision"], "done_input": DONE_INPUT,
+                    "trained_on": self.trained_on, "trainable": trainable}, checkpoint_path)
         print(f"Saved model checkpoint at {checkpoint_path}")
 
 
@@ -117,6 +120,7 @@ class VisionLanguageModel:
         missing = {name for name, param in self.model.named_parameters() if param.requires_grad} & set(result.missing_keys)
         if missing:
             raise ValueError(f"{checkpoint_path} lacks trained parameters: {sorted(missing)}")
+        self.trained_on = checkpoint.get("trained_on")
         print(f"Successfully loaded weights from {checkpoint_path}")
 
 

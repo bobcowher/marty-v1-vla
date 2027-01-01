@@ -150,6 +150,16 @@ class Agent:
 
         print(f"{self.dataset.terminal_memory[:self.dataset.mem_ctr].sum()} done frames of {self.dataset.mem_ctr}", flush=True)
 
+        # What this run trained on: in the log, in TensorBoard's Text tab, and in every checkpoint, which outlives both.
+        summary = self.dataset.summary()
+        self.vlm.trained_on = [{k: t[k] for k in ("task", "demos", "seconds", "last")} for t in summary["tasks"]]
+        rows = [f"| {t['demos']} | {t['seconds'] / 60:.1f} | {t['last']} | {t['task']} |"
+                for t in sorted(self.vlm.trained_on, key=lambda t: -t["demos"])]
+        table = "\n".join([f"Dataset {self.dataset.root}: {summary['total']['demos']} demos, {len(rows)} tasks", "",
+                           "| demos | minutes | last recorded | task |", "|---|---|---|---|", *rows])
+        print(table, flush=True)
+        summary_writer.add_text("dataset", table)
+
         for epoch in range(epochs):
             lr = self.learning_rate * self._lr_factor(epoch, epochs)
             self.optimizer.param_groups[0]["lr"] = lr
