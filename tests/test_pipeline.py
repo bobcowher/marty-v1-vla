@@ -141,7 +141,7 @@ def test_microbatch_trains_policy_and_done_head(agent):
 
 
 def test_vision_lora_trains_the_vision_encoder_and_connector(shards):
-    agent = Agent(data_path=shards, vision_lora=True)
+    agent = Agent(data_path=shards)
     agent._get_microbatch_loss(4)
     in_optimizer = {id(p) for p in agent.optimizer.param_groups[0]["params"]}
     ups = {n: p for n, p in agent.vlm.model.named_parameters()
@@ -151,32 +151,32 @@ def test_vision_lora_trains_the_vision_encoder_and_connector(shards):
         assert p.grad is not None and p.grad.abs().sum() > 0 and id(p) in in_optimizer, n
 
 
-def test_vision_lora_starts_the_rest_from_the_same_weights(shards):
-    with_vision = dict(Agent(data_path=shards, vision_lora=True).vlm.model.named_parameters())
-    for n, p in Agent(data_path=shards).vlm.model.named_parameters():
-        if p.requires_grad:
-            assert torch.equal(p, with_vision[n]), n
-
-
-def test_one_model_swaps_between_checkpoints_with_and_without_vision_lora(shards, tmp_path):
-    """The arm's server loads every checkpoint into the same Agent, whichever way each was trained."""
-    obs, paths, expected = live_obs(np.random.default_rng(8)), {}, {}
-    for vision_lora in (False, True):
-        trained = Agent(data_path=shards, vision_lora=vision_lora)
-        with torch.no_grad():
-            for n, p in trained.vlm.model.named_parameters():
-                if n.endswith("up.weight"):
-                    p.normal_(std=0.01)
-        images, joint_pos = trained.process_observation(obs)
-        expected[vision_lora] = trained.vlm.predict(images, ["pick up the red cup"], joint_pos)[0]
-        paths[vision_lora] = str(tmp_path / f"{vision_lora}.pth")
-        trained.vlm.save_the_model(paths[vision_lora])
-    assert not torch.allclose(expected[False], expected[True], atol=1e-3)
+def test_checkpoint_round_trip_restores_the_policy(shards, tmp_path):
+    trained, path = Agent(data_path=shards), str(tmp_path / "trained.pth")
+    with torch.no_grad():
+        for n, p in trained.vlm.model.named_parameters():
+            if n.endswith("up.weight"):
+                p.normal_(std=0.01)
+    images, joint_pos = trained.process_observation(live_obs(np.random.default_rng(8)))
+    expected = trained.vlm.predict(images, ["pick up the red cup"], joint_pos)[0]
+    trained.vlm.save_the_model(path)
 
     server = Agent(eval=True)
-    for vision_lora in (False, True, False, True):
-        server.vlm.load_the_model(paths[vision_lora])
-        torch.testing.assert_close(server.vlm.predict(images, ["pick up the red cup"], joint_pos)[0], expected[vision_lora])
+    assert not torch.allclose(server.vlm.predict(images, ["pick up the red cup"], joint_pos)[0], expected, atol=1e-3)
+    server.vlm.load_the_model(path)
+    torch.testing.assert_close(server.vlm.predict(images, ["pick up the red cup"], joint_pos)[0], expected)
+
+
+def test_checkpoint_without_vision_lora_is_rejected(agent, tmp_path):
+    """Runs before 34 never trained these adapters; loading one must fail, not run with them at random."""
+    path = str(tmp_path / "old.pth")
+    agent.vlm.save_the_model(path)
+    checkpoint = torch.load(path)
+    checkpoint["trainable"] = {n: p for n, p in checkpoint["trainable"].items()
+                               if not n.startswith(("model.vision_model.", "model.connector."))}
+    torch.save(checkpoint, path)
+    with pytest.raises(ValueError, match="lacks trained parameters"):
+        agent.vlm.load_the_model(path)
 
 
 def test_validation_scores_held_out_demos_without_training(shards):
