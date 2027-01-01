@@ -16,6 +16,7 @@ from config import SMOLVLM2_CONFIG_500M
 
 # Actions and joints are [base, shoulder, elbow, tilt, spinner, gripper]: five arm joints, then the gripper.
 N_ARM = 5
+SPINNER = 4
 
 
 def git(*args):
@@ -40,6 +41,7 @@ class Agent:
                  val_path=None,
                  learning_rate=0.0001,
                  gripper_weight=0.125,
+                 spin_weight=1.0,
                  chunk_size=8,
                  execute_steps=4,
                  warmup_steps=200,
@@ -59,6 +61,9 @@ class Agent:
                  joint_dropout=0.0):
         # 0.26 (L1-equalized) left gripper error unchanged and drove the arm off target in run 4; revisit once the model sees joint state.
         self.gripper_weight = gripper_weight
+        # How many times over the spinner's error counts in the loss, next to the other arm joints. Demos turn it in
+        # only about 5% of reach frames, and at 1 the policy learned to leave it still (runs 23-36).
+        self.spin_weight = spin_weight
         # Action chunking, as in ACT and diffusion policy: predict the next chunk_size actions, run the first execute_steps, then look again.
         self.chunk_size = chunk_size
         self.execute_steps = execute_steps
@@ -215,7 +220,9 @@ class Agent:
         pred_actions, done_logits = self.vlm.forward(images, tasks, joint_pos, joint_dropout)
         arm_loss     = masked_mse(pred_actions[..., :N_ARM], actions[..., :N_ARM], action_mask)
         gripper_loss = masked_mse(pred_actions[..., N_ARM:], actions[..., N_ARM:], action_mask)
-        loss = arm_loss + self.gripper_weight * gripper_loss
+        spin_loss    = masked_mse(pred_actions[..., [SPINNER]], actions[..., [SPINNER]], action_mask)
+        # arm_loss already holds the spinner once, as one of N_ARM joints. It is returned unweighted, so it compares across runs.
+        loss = arm_loss + (self.spin_weight - 1) * spin_loss / N_ARM + self.gripper_weight * gripper_loss
         return loss, arm_loss, gripper_loss, self._done_loss(done_logits, dataset.terminal_memory[states["row"]])
 
     def _lr_factor(self, epoch, epochs):

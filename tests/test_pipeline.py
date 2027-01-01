@@ -101,6 +101,21 @@ def test_training_batches_get_augment_mirror_and_joint_offset(agent, monkeypatch
     assert list(seen[0]["joint_offset"]) == [3.0] * 5 + [0.0]   # ±3 deg on the arm joints, none on the gripper
 
 
+def test_spin_weight_scales_only_the_spinner(agent, monkeypatch):
+    """Off by 1 on one joint: the loss counts the spinner spin_weight times, the others once, and arm_loss never changes."""
+    batch = agent.dataset.sample_batch(2, agent.chunk_size)
+    target = torch.tensor(batch[1]).to(agent.device).float()
+    monkeypatch.setattr(agent, "spin_weight", 6.0)
+    for joint, expected in ((0, 1 / 5), (3, 1 / 5), (4, 6 / 5)):
+        pred = target.clone()
+        pred[..., joint] += 1
+        monkeypatch.setattr(agent.vlm, "forward", lambda *a, **kw: (pred, torch.zeros(2, device=agent.device)))
+        loss, arm_loss, gripper_loss, _ = agent._batch_losses(batch, agent.dataset)
+        assert loss.item() == pytest.approx(expected, rel=1e-4)
+        assert arm_loss.item() == pytest.approx(1 / 5, rel=1e-4)
+        assert gripper_loss.item() == 0
+
+
 def test_joint_dropout_only_reaches_training_prompts(shards, monkeypatch):
     """At 1.0 no training prompt has joints; validation and the live arm still get them all."""
     agent = Agent(data_path=shards, val_path=shards, joint_dropout=1.0)
