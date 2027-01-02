@@ -16,6 +16,9 @@ from config import SMOLVLM2_CONFIG_500M
 
 # Actions and joints are [base, shoulder, elbow, tilt, spinner, gripper]: five arm joints, then the gripper.
 N_ARM = 5
+# Arm commands smaller than this are sent as 0. marty turns a joint at its slowest speed for any nonzero command
+# (3.75 deg/s on the spinner) and the policy never outputs exactly 0, so without it joints creep when they should hold.
+ARM_DEADZONE = 0.03
 
 
 def git(*args):
@@ -256,6 +259,7 @@ class Agent:
             self.done_streak = self.done_streak + 1 if done_prob.item() >= self.done_threshold else 0
             
         action = self.action_queue.pop(0)
+        action[:N_ARM][np.abs(action[:N_ARM]) < ARM_DEADZONE] = 0
 
         if action[-1:] < -0.3:
             action[-1:] = -1
