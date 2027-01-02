@@ -205,6 +205,14 @@ def test_live_frame_gets_one_action_per_step(agent):
     assert len(agent.action_queue) == agent.execute_steps - 1
 
 
+def test_tiny_arm_commands_are_sent_as_zero(agent):
+    """marty creeps on any nonzero command, so near-zero arm outputs become exactly 0 and real ones pass unchanged."""
+    agent.action_queue = [np.array([0.029, -0.029, 0.031, -0.5, 0.002, 0.9], np.float32)]
+    action = agent.get_action(live_obs(np.random.default_rng(8)), "pick up the red cup")
+    agent.reset_policy()
+    np.testing.assert_allclose(action, [0, 0, 0.031, -0.5, 0, 1], rtol=1e-6)
+
+
 def test_live_frame_matches_training_reduction(agent):
     """A 360x640 frame from the env must reach the model exactly as load_data reduced the shards."""
     from marty_v1_data import frames
